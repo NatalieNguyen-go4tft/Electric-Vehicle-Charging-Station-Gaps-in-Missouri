@@ -75,6 +75,21 @@ tract_table = table(pd.DataFrame({
     "Jobs": short["Jobs"].map("{:,.0f}".format), "Index": short["NEED_IDX"].round(2),
     "Fair share": short["Expected"].round(1), "Ports": short["Ports_L2_DC"].astype(int)}))
 
+NOTES = {
+    "Jefferson": ("1. Start here", "Most robust result. Low renter share, so demand is likely from commuters and through-traffic (needs traffic counts)."),
+    "St. Charles": ("2. Next", "Largest shortfall. Already mostly DC fast, so the remaining gap is more likely Level 2."),
+    "Boone": ("3. Second wave", "Renter-heavy. All stations are in Columbia. Check utility tariff and traffic first."),
+}
+state_hh_per_port = tracts["HH"].sum() / tracts["Ports_L2_DC"].sum()
+cards = ""
+for county, (rank, note) in NOTES.items():
+    d = tracts[tracts["Unit"] == county]
+    ratio = d["HH"].sum() / d["Ports_L2_DC"].sum() / state_hh_per_port
+    cards += (f'<div class="stat"><span class="muted">{rank}</span><b>{county}</b>'
+              f'<ul><li>{(d["Ports_L2_DC"] == 0).sum()} of {len(d)} tracts have no public port</li>'
+              f'<li>{ratio:.1f}&times; the state\'s households per port</li>'
+              f'<li>{d["Renter_HU"].sum() / d["HH"].sum():.0%} renter households</li></ul>{note}</div>')
+
 links = f' &middot; <a href="{GITHUB_URL}">Code on GitHub</a>' if GITHUB_URL else ""
 tableau = (f'<h2>Explore in Tableau</h2><iframe title="Tableau dashboard" src="{TABLEAU_URL}?:showVizHome=no&:embed=true"></iframe>'
            if TABLEAU_URL else "")
@@ -102,6 +117,7 @@ body{margin:0;background:#fcfcfb;color:#1f1f1d;font:16px/1.55 system-ui,sans-ser
 main{max-width:960px;margin:0 auto;padding:32px 20px 64px}
 h1{font-size:2rem;margin:0 0 4px;line-height:1.2} h2{margin-top:44px;font-size:1.25rem}
 .muted{color:#66655f}
+.rec{border-left:4px solid #eb6834;background:#fff6f1;padding:12px 18px;margin:18px 0} .rec ul{margin:8px 0;padding-left:20px} .stat ul{padding-left:18px;margin:6px 0 10px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:24px 0}
 .stat{border:1px solid #e3e2dd;border-radius:10px;padding:14px} .stat b{display:block;font-size:1.7rem}
 .scroll{overflow-x:auto} table{border-collapse:collapse;width:100%;font-size:.92rem}
@@ -113,12 +129,19 @@ iframe{width:100%;height:820px;border:0}
 <h1>Where should Missouri's next EV chargers go?</h1>
 <p class="muted">A census-tract demand and supply gap screen &middot; __AUTHOR____LINKS__</p>
 <p><b>Answer:</b> Jefferson County is the most robust opportunity. St. Charles and Boone are credible but depend on the assumptions.</p>
+<div class="rec"><b>Recommendation for an investor</b><ul>
+<li>Prioritize DC fast charging: most listed Level 2 prices are free to drivers.</li>
+<li>Start with one or two four-port sites per county, then measure real use.</li>
+<li>Sequence: Jefferson (tracts J1&ndash;J5), then St. Charles, then Boone.</li>
+<li>Go ahead at a site only if it can plausibly reach about 205 kWh per port per day (about 13% of the day in use) for a 10-year payback.</li>
+</ul></div>
 <div class="stats">
 <div class="stat"><b>__TRACTS__</b>census tracts scored</div>
 <div class="stat"><b>__PORTS__</b>public Level 2 + DC fast ports</div>
 <div class="stat"><b>__SHORT__</b>ports below fair share in 3 counties</div>
 <div class="stat"><b>216</b>sensitivity runs</div>
 </div>
+<h2>The three priority counties</h2><div class="stats">__CARDS__</div>
 <h2>Demand and existing stations</h2>__MAP__
 <h2>Existing ports against fair share</h2>
 <p>Fair share distributes today's statewide ports in proportion to demand index &times; households. It is a relative measure, not an absolute need.</p>
@@ -130,6 +153,7 @@ __FAIR____COUNTIES__
 <label>Retail price: $<span id="pv"></span>/kWh<input type="range" id="price" min="0.35" max="0.55" step="0.01" value="__PRICE__"></label>
 <label>Energy sold: <span id="kv"></span> kWh per day<input type="range" id="kwh" min="20" max="600" step="5" value="205"></label>
 <div class="stats"><div class="stat"><b id="pay"></b>simple payback</div><div class="stat"><b id="use"></b>of the day in use (at __KW__ kW)</div></div>
+<div class="rec"><b>Read this before using the numbers</b><p>A county being short of ports does not prove that a new port there will sell more energy. If sales rose fully in line with unmet demand, a Jefferson port would repay in 10 years even if the average existing port sold only about 42 kWh per day. With no such effect, it must reach 205 kWh per day on its own. No Missouri utilization data exist to tell which is right, so the gap model ranks where to look and each site must be tested.</p></div>
 __ARCGIS____TABLEAU__
 <h2>Method and limits</h2>
 <p>R cleans and joins ACS, LEHD LODES and AFDC data and builds the demand index (population 25%, jobs 25%, income 20%, multi-unit housing 15%, renters 15%). ArcGIS Pro supports the spatial analysis and maps. Python runs the sensitivity grid, the break-even model and this page.</p>
@@ -153,7 +177,7 @@ for key, val in {
     "TRACTS": f"{len(tracts):,}", "PORTS": f"{int(tracts['Ports_L2_DC'].sum()):,}",
     "SHORT": f"{picks['deficit'].sum():.0f}", "MAP": map_div, "FAIR": fair_div, "COUNTIES": county_table,
     "SENS": sens_div, "TARGETS": tract_table, "PRICE": str(P["price"]), "KW": str(P["avg_kw"]),
-    "TABLEAU": tableau, "ARCGIS": arcgis, "P": json.dumps(P)}.items():
+    "TABLEAU": tableau, "CARDS": cards, "ARCGIS": arcgis, "P": json.dumps(P)}.items():
     page = page.replace(f"__{key}__", val)
 open("docs/index.html", "w", encoding="utf-8").write(page)
 print("docs/index.html", round(len(page)/1e6, 2), "MB")
