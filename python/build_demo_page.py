@@ -1,0 +1,159 @@
+"""Build the static demo page: docs/index.html (served by GitHub Pages)."""
+import json
+import os
+import geopandas as gpd
+import pandas as pd
+import plotly
+import plotly.graph_objects as go
+from sensitivity_and_breakeven import P
+
+AUTHOR = "Natalie Nguyen"
+GITHUB_URL = "https://github.com/NatalieNguyen-go4tft/Electric-Vehicle-Charging-Station-Gaps-in-Missouri"    # e.g. https://github.com/<user>/<repo>
+TABLEAU_URL = "https://public.tableau.com/views/Tableau_17983447683960/MissouriEVChargingGaps"   # Tableau Public view link, after you publish
+
+BLUE, ORANGE, GRAY = "#2a78d6", "#eb6834", "#b8b7b2"
+FONT = dict(family="system-ui, sans-serif", color="#1f1f1d", size=13)
+
+tracts = pd.read_csv("NP_out/tract_demand_supply_gap.csv", dtype={"GEOID": str})
+units = pd.read_csv("NP_out/county_fair_share_gap.csv")
+picks = pd.read_csv("NP_out/priority_counties.csv")
+sens = pd.read_csv("NP_out/county_sensitivity_results.csv")
+short = pd.read_csv("NP_out/priority_tracts.csv", dtype={"GEOID": str})
+stations = pd.read_csv("NP_out/public_ev_stations.csv")
+
+def div(fig, height):
+    fig.update_layout(height=height, font=FONT, margin=dict(l=10, r=10, t=10, b=10),
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    return fig.to_html(full_html=False, include_plotlyjs=False, config={"responsive": True, "displaylogo": False})
+
+# Map
+geo = gpd.read_file("NP_data/census_tract_boundaries_2020.geojson")[["GEOID", "geometry"]]
+geo["geometry"] = geo.geometry.simplify(0.001)
+m = tracts.dropna(subset=["NEED_IDX"])
+fig = go.Figure(go.Choroplethmap(
+    geojson=json.loads(geo.to_json()), locations=m["GEOID"], featureidkey="properties.GEOID",
+    z=m["NEED_IDX"], colorscale=[[0, "#eaf2fc"], [0.5, "#6da7ec"], [1, "#0d366b"]],
+    marker_opacity=0.75, marker_line_width=0.3, colorbar=dict(title="Demand<br>index", thickness=12),
+    customdata=m[["County", "Pop", "Ports_L2_DC"]],
+    hovertemplate="%{customdata[0]}<br>Tract %{location}<br>Index %{z:.2f}<br>"
+                  "Population %{customdata[1]:,}<br>Ports %{customdata[2]}<extra></extra>"))
+fig.add_scattermap(lat=stations["Latitude"], lon=stations["Longitude"], mode="markers",
+                   marker=dict(size=5, color="#1f1f1d"), name="Public station",
+                   text=stations["Station"], hovertemplate="%{text}<extra></extra>")
+fig.add_scattermap(lat=geo.set_index("GEOID").loc[short["GEOID"]].geometry.representative_point().y,
+                   lon=geo.set_index("GEOID").loc[short["GEOID"]].geometry.representative_point().x,
+                   mode="markers", marker=dict(size=13, color=ORANGE), name="Target tract",
+                   text=short["ID"], hovertemplate="Target %{text}<extra></extra>")
+fig.update_layout(map=dict(style="carto-positron", center=dict(lat=38.45, lon=-92.4), zoom=5.7),
+                  legend=dict(orientation="h", y=0.01, x=0.01, bgcolor="rgba(255,255,255,0.85)"))
+map_div = div(fig, 560)
+
+# Fair share
+top = units[units["pop"] >= 50_000].nlargest(8, "deficit").iloc[::-1]
+fig = go.Figure([
+    go.Bar(y=top["Unit"], x=top["ports"], orientation="h", name="Existing",
+           marker_color=[ORANGE if n in set(picks["Unit"]) else BLUE for n in top["Unit"]]),
+    go.Bar(y=top["Unit"], x=top["expected"], orientation="h", name="Fair share", marker_color=GRAY)])
+fig.update_layout(barmode="group", xaxis_title="Ports", yaxis_automargin=True, legend=dict(orientation="h"))
+fair_div = div(fig, 420)
+
+s = sens.iloc[::-1]
+fig = go.Figure(go.Bar(y=s["Unit"], x=s["all_runs"], orientation="h", marker_color=ORANGE,
+                       text=[f"{v:.0%}" for v in s["all_runs"]], textposition="outside"))
+fig.update_layout(xaxis=dict(range=[0, 1.12], tickformat=".0%"), yaxis_automargin=True)
+sens_div = div(fig, 220)
+
+def table(df):
+    return '<div class="scroll">' + df.to_html(index=False, border=0) + "</div>"
+
+county_table = table(picks.assign(**{
+    "Ports": picks["ports"], "Fair share": picks["expected"].round(1), "Deficit": picks["deficit"].round(1),
+    "Coverage": picks["coverage"].map("{:.0%}".format)}).rename(columns={"Unit": "County"})
+    [["County", "Ports", "Fair share", "Deficit", "Coverage"]])
+tract_table = table(pd.DataFrame({
+    "ID": short["ID"], "Tract GEOID": short["GEOID"], "Population": short["Pop"].map("{:,.0f}".format),
+    "Jobs": short["Jobs"].map("{:,.0f}".format), "Index": short["NEED_IDX"].round(2),
+    "Fair share": short["Expected"].round(1), "Ports": short["Ports_L2_DC"].astype(int)}))
+
+links = f' &middot; <a href="{GITHUB_URL}">Code on GitHub</a>' if GITHUB_URL else ""
+tableau = (f'<h2>Explore in Tableau</h2><iframe title="Tableau dashboard" src="{TABLEAU_URL}?:showVizHome=no&:embed=true"></iframe>'
+           if TABLEAU_URL else "")
+
+MAPS = [
+    ("arcgis_priority_counties_demand.jpg", "Demand index and stations around the three priority counties"),
+    ("arcgis_demand_index_and_stations.jpg", "Statewide demand index, public stations and highways"),
+    ("arcgis_demand_index_station_density.jpg", "Station kernel density over the demand index"),
+    ("arcgis_demand_index_station_density_no_points.jpg", "Density and demand without station points"),
+    ("arcgis_station_kernel_density.jpg", "Kernel density of public stations"),
+    ("arcgis_owner_renter_households_bivariate.jpg", "Owner and renter households (bivariate)"),
+]
+arcgis = "<h2>ArcGIS Pro maps</h2>" + "".join(
+    f'<figure><a href="img/{f}"><img src="img/{f}" alt="{c}" loading="lazy"></a><figcaption class="muted">{c}</figcaption></figure>'
+    for f, c in MAPS if os.path.exists("docs/img/" + f))
+
+page = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Missouri EV Charging Gaps</title>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@__PLOTLY__/plotly.min.js"></script>
+<style>
+:root{color-scheme:light}
+body{margin:0;background:#fcfcfb;color:#1f1f1d;font:16px/1.55 system-ui,sans-serif}
+main{max-width:960px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:2rem;margin:0 0 4px;line-height:1.2} h2{margin-top:44px;font-size:1.25rem}
+.muted{color:#66655f}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:24px 0}
+.stat{border:1px solid #e3e2dd;border-radius:10px;padding:14px} .stat b{display:block;font-size:1.7rem}
+.scroll{overflow-x:auto} table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{padding:6px 10px;border-bottom:1px solid #e3e2dd;text-align:right} th:first-child,td:first-child{text-align:left}
+label{display:block;margin:10px 0} input[type=range]{width:100%}
+figure{margin:20px 0} figure img{max-width:100%;border:1px solid #e3e2dd}
+iframe{width:100%;height:820px;border:0}
+</style></head><body><main>
+<h1>Where should Missouri's next EV chargers go?</h1>
+<p class="muted">A census-tract demand and supply gap screen &middot; __AUTHOR____LINKS__</p>
+<p><b>Answer:</b> Jefferson County is the most robust opportunity. St. Charles and Boone are credible but depend on the assumptions.</p>
+<div class="stats">
+<div class="stat"><b>__TRACTS__</b>census tracts scored</div>
+<div class="stat"><b>__PORTS__</b>public Level 2 + DC fast ports</div>
+<div class="stat"><b>__SHORT__</b>ports below fair share in 3 counties</div>
+<div class="stat"><b>216</b>sensitivity runs</div>
+</div>
+<h2>Demand and existing stations</h2>__MAP__
+<h2>Existing ports against fair share</h2>
+<p>Fair share distributes today's statewide ports in proportion to demand index &times; households. It is a relative measure, not an absolute need.</p>
+__FAIR____COUNTIES__
+<h2>How robust is the choice?</h2><p>Share of runs selecting each county across weights, cut-offs and with or without the household multiplier.</p>__SENS__
+<h2>Target tracts</h2>__TARGETS__
+<h2>Break-even calculator, one DC fast port</h2>
+<p class="muted">Illustrative screen, not a forecast. Excludes make-ready, land and incentives.</p>
+<label>Retail price: $<span id="pv"></span>/kWh<input type="range" id="price" min="0.35" max="0.55" step="0.01" value="__PRICE__"></label>
+<label>Energy sold: <span id="kv"></span> kWh per day<input type="range" id="kwh" min="20" max="600" step="5" value="205"></label>
+<div class="stats"><div class="stat"><b id="pay"></b>simple payback</div><div class="stat"><b id="use"></b>of the day in use (at __KW__ kW)</div></div>
+__ARCGIS____TABLEAU__
+<h2>Method and limits</h2>
+<p>R cleans and joins ACS, LEHD LODES and AFDC data and builds the demand index (population 25%, jobs 25%, income 20%, multi-unit housing 15%, renters 15%). ArcGIS Pro supports the spatial analysis and maps. Python runs the sensitivity grid, the break-even model and this page.</p>
+<p>No traffic or EV-registration data is used, tracts ignore neighbouring stations, and the economics need site-by-site checks.</p>
+</main><script>
+const P=__P__;
+function calc(){
+ const price=+document.getElementById('price').value, kwh=+document.getElementById('kwh').value;
+ const fixed=P.demand_rate*P.billed_kw*12+P.customer*12/P.ports_per_site+P.maintenance;
+ const profit=(price*(1-P.fee)-P.energy)*kwh*365-fixed;
+ document.getElementById('pv').textContent=price.toFixed(2);
+ document.getElementById('kv').textContent=kwh;
+ document.getElementById('pay').textContent=profit>0?(P.capex/profit).toFixed(1)+' years':'Never';
+ document.getElementById('use').textContent=(kwh/P.avg_kw/24*100).toFixed(1)+'%';
+}
+document.querySelectorAll('input').forEach(e=>e.addEventListener('input',calc));calc();
+</script></body></html>"""
+
+for key, val in {
+    "PLOTLY": plotly.offline.get_plotlyjs_version(), "AUTHOR": AUTHOR, "LINKS": links,
+    "TRACTS": f"{len(tracts):,}", "PORTS": f"{int(tracts['Ports_L2_DC'].sum()):,}",
+    "SHORT": f"{picks['deficit'].sum():.0f}", "MAP": map_div, "FAIR": fair_div, "COUNTIES": county_table,
+    "SENS": sens_div, "TARGETS": tract_table, "PRICE": str(P["price"]), "KW": str(P["avg_kw"]),
+    "TABLEAU": tableau, "ARCGIS": arcgis, "P": json.dumps(P)}.items():
+    page = page.replace(f"__{key}__", val)
+open("docs/index.html", "w", encoding="utf-8").write(page)
+print("docs/index.html", round(len(page)/1e6, 2), "MB")
