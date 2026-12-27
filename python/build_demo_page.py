@@ -90,17 +90,14 @@ for county, (rank, note) in NOTES.items():
               f'<li>{ratio:.1f}&times; the state\'s households per port</li>'
               f'<li>{d["Renter_HU"].sum() / d["HH"].sum():.0%} renter households</li></ul>{note}</div>')
 
+jeff = units.set_index("Unit").loc["Jefferson"]
 links = f' &middot; <a href="{GITHUB_URL}">Code on GitHub</a>' if GITHUB_URL else ""
 tableau = (f'<h2>Explore in Tableau</h2><iframe title="Tableau dashboard" src="{TABLEAU_URL}?:showVizHome=no&:embed=true"></iframe>'
            if TABLEAU_URL else "")
 
 MAPS = [
     ("arcgis_priority_counties_demand.jpg", "Demand index and stations around the three priority counties"),
-    ("arcgis_demand_index_and_stations.jpg", "Statewide demand index, public stations and highways"),
     ("arcgis_demand_index_station_density.jpg", "Station kernel density over the demand index"),
-    ("arcgis_demand_index_station_density_no_points.jpg", "Density and demand without station points"),
-    ("arcgis_station_kernel_density.jpg", "Kernel density of public stations"),
-    ("arcgis_owner_renter_households_bivariate.jpg", "Owner and renter households (bivariate)"),
 ]
 arcgis = "<h2>ArcGIS Pro maps</h2>" + "".join(
     f'<figure><a href="img/{f}"><img src="img/{f}" alt="{c}" loading="lazy"></a><figcaption class="muted">{c}</figcaption></figure>'
@@ -117,6 +114,7 @@ body{margin:0;background:#fcfcfb;color:#1f1f1d;font:16px/1.55 system-ui,sans-ser
 main{max-width:960px;margin:0 auto;padding:32px 20px 64px}
 h1{font-size:2rem;margin:0 0 4px;line-height:1.2} h2{margin-top:44px;font-size:1.25rem}
 .muted{color:#66655f}
+h3{font-size:1rem;margin:22px 0 4px} .formula{background:#f1f0ec;border-radius:8px;padding:10px 14px;overflow-wrap:anywhere}
 .rec{border-left:4px solid #eb6834;background:#fff6f1;padding:12px 18px;margin:18px 0} .rec ul{margin:8px 0;padding-left:20px} .stat ul{padding-left:18px;margin:6px 0 10px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:24px 0}
 .stat{border:1px solid #e3e2dd;border-radius:10px;padding:14px} .stat b{display:block;font-size:1.7rem}
@@ -155,8 +153,21 @@ __FAIR____COUNTIES__
 <div class="stats"><div class="stat"><b id="pay"></b>simple payback</div><div class="stat"><b id="use"></b>of the day in use (at __KW__ kW)</div></div>
 <div class="rec"><b>Read this before using the numbers</b><p>A county being short of ports does not prove that a new port there will sell more energy. If sales rose fully in line with unmet demand, a Jefferson port would repay in 10 years even if the average existing port sold only about 42 kWh per day. With no such effect, it must reach 205 kWh per day on its own. No Missouri utilization data exist to tell which is right, so the gap model ranks where to look and each site must be tested.</p></div>
 __ARCGIS____TABLEAU__
-<h2>Method and limits</h2>
-<p>R cleans and joins ACS, LEHD LODES and AFDC data and builds the demand index (population 25%, jobs 25%, income 20%, multi-unit housing 15%, renters 15%). ArcGIS Pro supports the spatial analysis and maps. Python runs the sensitivity grid, the break-even model and this page.</p>
+<h2>How it works</h2>
+<h3>1. Demand index for each census tract</h3>
+<p class="formula">0.25 &times; Population + 0.25 &times; Jobs + 0.20 &times; Median income + 0.15 &times; Multi-unit homes (5+) + 0.15 &times; Renter homes</p>
+<p>Each input is capped at its 2nd and 98th percentiles, then rescaled from 0 to 1. Population and jobs measure the customer base, income the ability to buy an EV, and multi-unit and renter homes the lack of home charging.</p>
+<h3>2. Fair-share ports</h3>
+<p class="formula">Demand mass = &Sigma; (demand index &times; households)<br>Fair-share ports = demand mass &times; __RATE__<br>Shortfall = fair-share ports &minus; existing ports</p>
+<p>__RATE__ is the statewide number of ports per unit of demand mass. <b>Jefferson:</b> __JMASS__ &times; __RATE__ = __JEXP__ expected ports, __JPORTS__ existing, so __JDEF__ short.</p>
+<p>Jackson, Clay and Platte are merged as the Kansas City metro, and St. Louis city with St. Louis County.</p>
+<h3>3. Selection screen</h3>
+<p>A county is selected only if it has at least 50,000 residents, is at least 50 ports short and has less than 50% of its fair share.</p>
+<h3>4. Sensitivity test</h3>
+<p>The screen is re-run 216 times: 4 weight sets &times; 3 population cut-offs &times; 3 shortfall cut-offs &times; 3 coverage cut-offs, each with and without the household multiplier.</p>
+<h3>Tools</h3>
+<p>R cleans and joins ACS, LEHD LODES and AFDC data, assigns stations to tracts and computes the gap. ArcGIS Pro provides the spatial analysis and maps, Python the sensitivity test, break-even model and this page, and Tableau the dashboard.</p>
+<h2>Limits</h2>
 <p>No traffic or EV-registration data is used, tracts ignore neighbouring stations, and the economics need site-by-site checks.</p>
 </main><script>
 const P=__P__;
@@ -177,7 +188,9 @@ for key, val in {
     "TRACTS": f"{len(tracts):,}", "PORTS": f"{int(tracts['Ports_L2_DC'].sum()):,}",
     "SHORT": f"{picks['deficit'].sum():.0f}", "MAP": map_div, "FAIR": fair_div, "COUNTIES": county_table,
     "SENS": sens_div, "TARGETS": tract_table, "PRICE": str(P["price"]), "KW": str(P["avg_kw"]),
-    "TABLEAU": tableau, "CARDS": cards, "ARCGIS": arcgis, "P": json.dumps(P)}.items():
+    "TABLEAU": tableau, "RATE": f"{units['ports'].sum() / units['mass'].sum():.6f}",
+    "JMASS": f"{jeff['mass']:,.0f}", "JEXP": f"{jeff['expected']:.1f}",
+    "JPORTS": f"{jeff['ports']:.0f}", "JDEF": f"{jeff['deficit']:.1f}", "CARDS": cards, "ARCGIS": arcgis, "P": json.dumps(P)}.items():
     page = page.replace(f"__{key}__", val)
 open("docs/index.html", "w", encoding="utf-8").write(page)
 print("docs/index.html", round(len(page)/1e6, 2), "MB")
